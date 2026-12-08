@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var vpnState: VPNState = .unavailable
     private var refreshSequence = 0
     private var actionInFlight = false
+    private var qrPending = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureStatusItem()
@@ -219,10 +220,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         guard !actionInFlight else { return }
         refreshSequence += 1
         let sequence = refreshSequence
-        backend.readState { [weak self] state, ready in
+        backend.readState { [weak self] state, ready, qrPending in
             DispatchQueue.main.async {
                 guard let self, sequence == self.refreshSequence else { return }
                 self.applyStatus(ready ? state : .unavailable)
+                if qrPending && !self.qrPending && self.window?.isKeyWindow != true {
+                    self.openWindow()
+                }
+                self.qrPending = qrPending
             }
         }
     }
@@ -384,15 +389,15 @@ final class BackendController {
         }.resume()
     }
 
-    func readState(completion: @escaping (VPNState, Bool) -> Void) {
+    func readState(completion: @escaping (VPNState, Bool, Bool) -> Void) {
         guard let base = url, let token = URLComponents(url: base, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "token" })?.value else {
-            completion(.unavailable, false)
+            completion(.unavailable, false, false)
             return
         }
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         components.path = "/api/state"
         components.query = nil
-        guard let endpoint = components.url else { completion(.unavailable, false); return }
+        guard let endpoint = components.url else { completion(.unavailable, false, false); return }
         var request = URLRequest(url: endpoint)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         URLSession.shared.dataTask(with: request) { data, response, _ in
@@ -402,16 +407,16 @@ final class BackendController {
                   let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let rawStatus = payload["status"] as? String,
                   let status = VPNState(rawValue: rawStatus) else {
-                completion(.unavailable, false)
+                completion(.unavailable, false, false)
                 return
             }
-            completion(status, true)
+            completion(status, true, payload["qr_image"] is String)
         }.resume()
     }
 
     private func waitUntilReady(_ attempts: Int = 60) {
         guard attempts > 0, process?.isRunning == true else { return }
-        readState { [weak self] _, ready in
+        readState { [weak self] _, ready, _ in
             guard let self else { return }
             if ready {
                 DispatchQueue.main.async { self.onReady?() }

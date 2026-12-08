@@ -13,7 +13,7 @@ use cookie_store::{Cookie, CookieStore};
 use reqwest::header;
 use reqwest::{ClientBuilder, Response, Url};
 use reqwest_cookie_store::CookieStoreMutex;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Map, Value};
 use sha2::Digest;
 
@@ -250,7 +250,7 @@ impl Client {
         }
     }
 
-    async fn request<T: DeserializeOwned + fmt::Debug>(
+    async fn request<T: DeserializeOwned>(
         &mut self,
         api: ApiName,
         body: Option<Map<String, Value>>,
@@ -307,27 +307,39 @@ impl Client {
             }
         }
         
-        // 添加详细日志，输出原始响应内容，帮助定位JSON解析错误
-        let raw_body = resp.text().await;
-        match raw_body {
-            Ok(body) => {
-                log::debug!("api {:#?} raw resp: {}", api, body);
-                let resp: Resp<T> = match serde_json::from_str(&body) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        log::error!("failed to parse response: {}", err);
-                        log::error!("response body: {}", body);
-                        return Err(Error::Error(format!("failed to parse response: {}", err)));
-                    }
-                };
-                log::debug!("api {:#?} parsed resp: {:#?}", api, resp);
-                Ok(resp)
-            },
+        match resp.text().await {
+            Ok(body) => self.parse_response(&api, &body).await,
             Err(err) => {
                 log::error!("failed to read response body: {}", err);
-                return Err(Error::ReqwestError(err));
+                Err(Error::ReqwestError(err))
             }
         }
+    }
+
+    async fn parse_response<T: DeserializeOwned>(
+        &mut self,
+        api: &ApiName,
+        body: &str,
+    ) -> Result<Resp<T>, Error> {
+        if matches!(api, ApiName::ListVPN | ApiName::ConnectVPN) {
+            // 会话过期时，data 可能是登出详情对象，先读取错误码再解析业务数据。
+            match serde_json::from_str::<Resp<IgnoredAny>>(body) {
+                Ok(resp) if matches!(resp.code, 101 | ERROR_SESSION_EXPIRED) => {
+                    let message = resp
+                        .message
+                        .unwrap_or_else(|| format!("登录已过期，请重新登录 ({})", resp.code));
+                    return Err(self.handle_logout_err(message).await);
+                }
+                _ => {}
+            }
+        }
+
+        let resp: Resp<T> = serde_json::from_str(body).map_err(|err| {
+            log::error!("api {:?} failed to parse response: {}", api, err);
+            Error::Error(format!("failed to parse response: {}", err))
+        })?;
+        log::debug!("api {:?} response code: {}", api, resp.code);
+        Ok(resp)
     }
 
     fn parse_time_offset_from_date_header(&mut self, resp: &Response) {
@@ -419,13 +431,15 @@ impl Client {
             }
             code.print();
         }
-        if display_plan.show_png {
+        // 扫码轮询结束时释放弹窗，成功或失败都清除本次 GUI 二维码。
+        let _qr_popup = if display_plan.show_png {
             match code.open_as_png(qr_target_size) {
-                Ok(()) => log::info!(
-                    "二维码已用系统图片查看器弹出（约 {0}×{0} 像素）；若未自动打开，可手动查看 {1}",
-                    qr_target_size,
-                    crate::qrcode::png_path().display()
-                ),
+                Ok(popup) => {
+                    if let Some(file) = &popup.file {
+                        log::info!("二维码图片已生成，可查看 {}", file.display());
+                    }
+                    Some(popup)
+                }
                 Err(e) => {
                     log::warn!("二维码图片弹窗失败({e})，回退终端渲染");
                     if !display_plan.show_terminal {
@@ -434,9 +448,12 @@ impl Client {
                         println!("认证链接（含一次性凭据，请勿转发）：\n{url}\n");
                         code.print();
                     }
+                    None
                 }
             }
-        }
+        } else {
+            None
+        };
         match method {
             PLATFORM_LARK | PLATFORM_OIDC => {
                 // 轮询 check_tps_token 检测扫码是否完成：
@@ -765,7 +782,6 @@ impl Client {
             .await?;
         match resp.code {
             0 => Ok(resp.data.unwrap()),
-            101 | ERROR_SESSION_EXPIRED => Err(self.handle_logout_err(resp.message.unwrap()).await),
             _ => Err(Error::Error(format!(
                 "failed to list vpn with error {}: {}",
                 resp.code,
@@ -956,7 +972,6 @@ impl Client {
             .await?;
         match resp.code {
             0 => Ok(resp.data.unwrap()),
-            101 | ERROR_SESSION_EXPIRED => Err(self.handle_logout_err(resp.message.unwrap()).await),
             _ => Err(Error::Error(format!(
                 "failed to fetch peer info with error {}: {}",
                 resp.code,
@@ -1227,5 +1242,54 @@ impl Client {
                 resp.message.unwrap()
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn vpn_list_logout_resets_saved_login_state() {
+        let dir = std::env::temp_dir()
+            .join(format!("corplink-test-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("config.json");
+        let mut conf: Config = serde_json::from_value(json!({
+            "company_name": "test",
+            "username": "test",
+            "interface_name": "test",
+            "server": "https://example.invalid",
+            "state": "Login"
+        }))
+        .unwrap();
+        conf.conf_file = Some(file.to_str().unwrap().to_owned());
+        conf.save().await.unwrap();
+        let mut client = Client {
+            api_url: ApiUrl::new(&conf),
+            conf,
+            c: ClientBuilder::new().no_proxy().build().unwrap(),
+            cookie: Arc::new(CookieStoreMutex::new(CookieStore::default())),
+            date_offset_sec: 0,
+        };
+
+        let body = r#"{
+            "code": 101,
+            "action": "logout",
+            "message": "登录已过期，请重新登录",
+            "data": {"reason": "用户主动登出当前设备", "cookie": "test-cookie"}
+        }"#;
+        let result = client
+            .parse_response::<Vec<RespVpnInfo>>(&ApiName::ListVPN, body)
+            .await;
+        let saved: Config = serde_json::from_reader(fs::File::open(&file).unwrap()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+
+        assert!(
+            matches!(&result, Err(Error::Logout(message)) if message.contains("登录已过期")),
+            "{result:?}"
+        );
+        assert!(client.need_login());
+        assert!(saved.state == Some(State::Init));
     }
 }

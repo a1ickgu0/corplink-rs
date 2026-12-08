@@ -127,6 +127,26 @@
     .auth summary small { color: var(--muted); font-size: 11px; font-weight: 400; }
     .auth-fields { display: flex; gap: 8px; padding: 0 0 16px 16px; max-width: 460px; }
     .auth-fields input { flex: 1; }
+    .qr-dialog {
+      width: min(25rem, calc(100% - 2rem));
+      max-height: calc(100% - 2rem);
+      padding: 1.25rem;
+      text-align: center;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+    }
+    .qr-dialog::backdrop { background: rgb(0 0 0 / .45); }
+    .qr-dialog h2 { margin: 0; font-size: 1.125rem; }
+    .qr-dialog p { margin: .25rem 0 .75rem; color: var(--muted); }
+    .qr-dialog img {
+      display: block;
+      width: min(100%, 20rem, 55vh);
+      height: auto;
+      margin: 0 auto .75rem;
+    }
     .editor { overflow: hidden; flex: 0 0 auto; }
     .editor summary {
       list-style: none; display: flex; align-items: center; justify-content: space-between;
@@ -289,6 +309,13 @@
     <footer class="footer">CorpLink 管理服务仅在本机运行</footer>
   </main>
 
+  <dialog class="qr-dialog" id="qrDialog" aria-labelledby="qrTitle" aria-describedby="qrHelp">
+    <h2 id="qrTitle">扫码登录</h2>
+    <p id="qrHelp">请用手机扫描二维码并确认登录。</p>
+    <img id="qrImage" alt="登录二维码">
+    <button id="qrCancel" type="button" autofocus>取消连接</button>
+  </dialog>
+
   <script>
     const token = window.CORPLINK_TOKEN;
     const headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token};
@@ -297,6 +324,7 @@
     let dirty = false;
     let currentLogs = [];
     let defaultConfigName = '';
+    let refreshSequence = 0;
 
     async function api(path, options = {}) {
       const response = await fetch(path, {...options, headers: {...headers, ...options.headers}});
@@ -400,9 +428,24 @@
       $('copyStatus').textContent = copied ? '已复制' : '复制失败，请选中日志后按 ⌘C';
     }
 
+    function renderQrImage(image) {
+      const dialog = $('qrDialog');
+      const qr = $('qrImage');
+      if (image) {
+        const src = 'data:image/png;base64,' + image;
+        if (qr.getAttribute('src') !== src) qr.src = src;
+        if (!dialog.open) dialog.showModal();
+      } else {
+        if (dialog.open) dialog.close();
+        qr.removeAttribute('src');
+      }
+    }
+
     async function refresh() {
+      const sequence = ++refreshSequence;
       try {
         const data = await api('/api/state');
+        if (sequence !== refreshSequence) return;
         syncProfiles(data.profiles, data.default_config_name);
         if (!dirty && $('editorMeta').textContent === '默认配置') updateEditorMeta();
         const status = data.status || (data.connected ? 'connected' : 'disconnected');
@@ -416,8 +459,11 @@
         $('start').disabled = data.running;
         $('stop').disabled = !data.running || status === 'stopping';
         $('stop').textContent = status === 'connecting' || status === 'verifying' ? '取消连接' : status === 'intranet' ? '断开连接' : '断开';
+        renderQrImage(data.qr_image);
         renderLogs(data.logs);
       } catch (error) {
+        if (sequence !== refreshSequence) return;
+        renderQrImage(null);
         $('stateText').textContent = '服务不可用';
         $('sub').textContent = '无法读取本机管理服务';
         toast(error.message, true);
@@ -474,6 +520,11 @@
         toast('客户端已停止。');
         await refresh();
       } catch (error) { toast(error.message, true); }
+    });
+    $('qrCancel').addEventListener('click', () => $('stop').click());
+    $('qrDialog').addEventListener('cancel', event => {
+      event.preventDefault();
+      $('stop').click();
     });
     $('sendInput').addEventListener('click', async () => {
       const input = $('authInput');

@@ -6,9 +6,16 @@ const TERMINAL_MARGIN_COLUMNS: usize = 1;
 const TERMINAL_MARGIN_ROWS: usize = 1;
 const TERMINAL_STATUS_ROWS: usize = 3;
 
-/// 二维码 PNG 的默认落盘路径（与 open_as_png 一致，供日志提示用户手动打开）。
-pub fn png_path() -> std::path::PathBuf {
-    std::env::temp_dir().join("corplink_qr.png")
+pub struct QrPopup {
+    pub file: Option<std::path::PathBuf>,
+}
+
+impl Drop for QrPopup {
+    fn drop(&mut self) {
+        if self.file.is_none() {
+            let _ = crate::gui::signal_qr_image(None);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -122,29 +129,30 @@ impl TerminalQrCode {
         std::io::stdout().flush().unwrap();
     }
 
-    /// 将二维码渲染为 PNG 写入临时文件，并用系统图片查看器弹出。
-    /// 与终端半块渲染相比：模块是真正的实心正方形、尺寸可控、高对比度，手机更易扫；
-    /// PNG 用系统默认图片查看器（macOS Preview / Linux 图片浏览器 / Windows 照片）通用打开。
-    /// `target_size` 为目标边长像素。返回打开结果，失败时调用方可回退到 `print()`。
-    pub fn open_as_png(&self, target_size: u32) -> std::io::Result<()> {
+    /// 将二维码显示在管理窗口中，独立运行时使用系统图片查看器。
+    pub fn open_as_png(&self, target_size: u32) -> std::io::Result<QrPopup> {
         let image = self
             .code
             .render::<image::Rgb<u8>>()
             .min_dimensions(target_size, target_size)
             .build();
-        // 输出路径可被环境变量覆盖（GUI 模式下指向固定路径 /tmp/corplink_qr.png）
+        if crate::gui::child_signals_enabled() {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).map_err(std::io::Error::other)?;
+            crate::gui::signal_qr_image(Some(png.get_ref()))?;
+            return Ok(QrPopup { file: None });
+        }
+
         let path = match std::env::var("CORPLINK_QR_PATH") {
             Ok(p) if !p.is_empty() => std::path::PathBuf::from(p),
-            _ => png_path(),
+            _ => std::env::temp_dir().join("corplink_qr.png"),
         };
-        // image::ImageBuffer::save 依赖 image crate 的 png 编码器（见 Cargo.toml features）
         image.save(&path).map_err(std::io::Error::other)?;
-        // GUI 模式下由窗口内显示，不弹外部查看器
         let suppress_viewer = matches!(std::env::var("CORPLINK_NO_QR_VIEWER"), Ok(v) if v == "1");
         if !suppress_viewer {
             crate::utils::open_file(&path.to_string_lossy())?;
         }
-        Ok(())
+        Ok(QrPopup { file: Some(path) })
     }
 }
 

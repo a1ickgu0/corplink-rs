@@ -12,6 +12,20 @@ use tokio::net::{TcpListener, TcpStream};
 const MAX_REQUEST_SIZE: usize = 1_048_576;
 const MAX_LOG_LINES: usize = 500;
 const GUI_STATUS_PREFIX: &str = "[CORPLINK_GUI_STATUS] ";
+const GUI_QR_PREFIX: &str = "[CORPLINK_GUI_QR] ";
+
+pub fn child_signals_enabled() -> bool {
+    std::env::var_os("CORPLINK_GUI_STATE_SIGNAL").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+pub fn signal_qr_image(png: Option<&[u8]>) -> std::io::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let image = png.map(|bytes| STANDARD.encode(bytes)).unwrap_or_default();
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{GUI_QR_PREFIX}{image}")?;
+    stdout.flush()
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +66,7 @@ struct Runtime {
     status: ConnectionStatus,
     logs: VecDeque<String>,
     last_exit: Option<String>,
+    qr_image: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -64,6 +79,7 @@ struct StateResponse {
     default_config_name: String,
     logs: Vec<String>,
     last_exit: Option<String>,
+    qr_image: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +136,7 @@ pub async fn run(config_override: Option<PathBuf>) -> anyhow::Result<()> {
             status: ConnectionStatus::Disconnected,
             logs: VecDeque::new(),
             last_exit: None,
+            qr_image: None,
         })),
         shutdown: Arc::new(AtomicBool::new(false)),
     };
@@ -455,6 +472,7 @@ fn state_response(state: &AppState) -> anyhow::Result<StateResponse> {
             runtime.stdin = None;
             runtime.profile = None;
             runtime.status = ConnectionStatus::Disconnected;
+            runtime.qr_image = None;
         }
     }
     Ok(StateResponse {
@@ -470,6 +488,7 @@ fn state_response(state: &AppState) -> anyhow::Result<StateResponse> {
             .unwrap_or_else(|| "默认配置".to_string()),
         logs: runtime.logs.iter().cloned().collect(),
         last_exit: runtime.last_exit.clone(),
+        qr_image: runtime.qr_image.clone(),
     })
 }
 
@@ -494,6 +513,7 @@ fn start_client(state: &AppState, name: &str, config: PathBuf) -> Result<(), Str
     runtime.status = ConnectionStatus::Disconnected;
     runtime.logs.clear();
     runtime.last_exit = None;
+    runtime.qr_image = None;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut child = Command::new(executable)
         .arg(&config)
@@ -505,30 +525,28 @@ fn start_client(state: &AppState, name: &str, config: PathBuf) -> Result<(), Str
         .map_err(|error| format!("无法启动客户端: {error}"))?;
 
     runtime.status = ConnectionStatus::Connecting;
+    let child_id = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     runtime.stdin = child.stdin.take();
     let logs = state.runtime.clone();
     // flexi_logger writes INFO, WARN and ERROR to stderr and includes the
     // actual level in each line. A stream-based [ERR] prefix mislabels INFO.
-    for stream in [
-        stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+    for (is_stdout, stream) in [
+        (true, stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)),
+        (false, stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)),
     ] {
         if let Some(stream) = stream {
             let logs = logs.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(stream).lines().flatten() {
                     if let Ok(mut runtime) = logs.lock() {
-                        if let Some(signal) = line.strip_prefix(GUI_STATUS_PREFIX) {
-                            if runtime.child.is_some()
-                                && runtime.status != ConnectionStatus::Stopping
-                            {
-                                if let Some(status) = ConnectionStatus::from_signal(signal) {
-                                    runtime.status = status;
-                                }
+                        if is_stdout {
+                            let current_child = runtime.child.as_ref()
+                                .is_some_and(|child| child.id() == child_id);
+                            if runtime.handle_signal(&line, current_child) {
+                                continue;
                             }
-                            continue;
                         }
                         runtime.logs.push_back(line);
                         while runtime.logs.len() > MAX_LOG_LINES {
@@ -553,6 +571,7 @@ async fn stop_client(state: AppState) -> Result<(), String> {
                 .lock()
                 .map_err(|_| "运行状态锁定失败".to_string())?;
             runtime.stdin = None;
+            runtime.qr_image = None;
             let Some(child) = runtime.child.take() else {
                 runtime.profile = None;
                 runtime.status = ConnectionStatus::Disconnected;
@@ -609,6 +628,26 @@ async fn stop_client(state: AppState) -> Result<(), String> {
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+impl Runtime {
+    fn handle_signal(&mut self, line: &str, current_child: bool) -> bool {
+        if let Some(image) = line.strip_prefix(GUI_QR_PREFIX) {
+            if current_child {
+                self.qr_image = (!image.is_empty()).then(|| image.to_owned());
+            }
+            return true;
+        }
+        if let Some(signal) = line.strip_prefix(GUI_STATUS_PREFIX) {
+            if current_child && self.status != ConnectionStatus::Stopping {
+                if let Some(status) = ConnectionStatus::from_signal(signal) {
+                    self.status = status;
+                }
+            }
+            return true;
+        }
+        false
+    }
 }
 
 fn query_value(target: &str, key: &str) -> Option<String> {
@@ -670,3 +709,29 @@ async fn write_response(
 }
 
 const APP_HTML: &str = include_str!("gui.html");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_signals_update_the_image_without_changing_connection_status() {
+        let mut runtime = Runtime {
+            child: None,
+            stdin: None,
+            profile: Some("default".to_owned()),
+            status: ConnectionStatus::Connecting,
+            logs: VecDeque::new(),
+            last_exit: None,
+            qr_image: None,
+        };
+
+        assert!(runtime.handle_signal("[CORPLINK_GUI_QR] cG5n", true));
+        assert_eq!(runtime.qr_image.as_deref(), Some("cG5n"));
+        assert!(runtime.handle_signal("[CORPLINK_GUI_QR] ", false));
+        assert_eq!(runtime.qr_image.as_deref(), Some("cG5n"));
+        assert!(runtime.handle_signal("[CORPLINK_GUI_QR] ", true));
+        assert_eq!(runtime.qr_image, None);
+        assert!(runtime.status == ConnectionStatus::Connecting);
+    }
+}

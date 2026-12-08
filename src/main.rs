@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::io::Write;
 
 fn signal_gui_status(status: &str) {
-    if std::env::var_os("CORPLINK_GUI_STATE_SIGNAL").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    if gui::child_signals_enabled() {
         println!("[CORPLINK_GUI_STATUS] {status}");
         let _ = std::io::stdout().flush();
     }
@@ -541,8 +541,7 @@ const MAX_RETRY_INTERVAL_SECONDS: u64 = 10;
                     break;
                 }
                 Err(e) => {
-                    if logout_retry && e.to_string().contains("logout") {
-                        // e contains detail message, so just print it out
+                    if logout_retry && matches!(&e, client::Error::Logout(_)) {
                         log::warn!("{}", e);
                         logout_retry = false;
                         continue;
