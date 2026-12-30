@@ -277,6 +277,10 @@ fn spawn_signal_handler() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if env::args().nth(1).as_deref() == Some("--build-info") {
+        println!("{}", serde_json::to_string(&gui::build_info())?);
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("--gui") {
         let config = env::args().nth(2).map(PathBuf::from);
         return gui::run(config).await;
@@ -338,7 +342,7 @@ async fn main() -> anyhow::Result<()> {
     // 文件不存在时返回 None，跳过所有飞书通知/yaml更新操作。
     let check_config = read_check_config(conf.check_config_path.as_deref());
     if let Some(cc) = &check_config {
-        log::info!("Feishu URL  : {}", cc.feishu_webhook_url);
+        log::info!("Feishu notifications configured");
         log::info!("Config Path : {}", cc.config_yaml_path);
         log::info!("Proxy Name  : {}", cc.proxy_name_to_update);
     } else {

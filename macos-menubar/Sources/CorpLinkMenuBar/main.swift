@@ -24,11 +24,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var webView: WKWebView?
     private let backend = BackendController()
     private var toggleItem: NSMenuItem!
+    private var configItem: NSMenuItem!
+    private var chooseItem: NSMenuItem!
     private var refreshTimer: Timer?
     private var vpnState: VPNState = .unavailable
     private var refreshSequence = 0
     private var actionInFlight = false
-    private var qrPending = false
+    private var loginPending = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureStatusItem()
@@ -70,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
         let menu = NSMenu()
         menu.delegate = self
+        menu.autoenablesItems = false
         let openItem = NSMenuItem(title: "打开管理窗口", action: #selector(openClicked), keyEquivalent: "o")
         openItem.target = self
         menu.addItem(openItem)
@@ -77,21 +80,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         toggleItem.target = self
         toggleItem.isEnabled = false
         menu.addItem(toggleItem)
-        let configItem = NSMenuItem(title: "选择默认配置…", action: #selector(chooseConfig), keyEquivalent: "")
+        configItem = NSMenuItem(title: "选择默认配置…", action: #selector(chooseConfig), keyEquivalent: "")
         configItem.target = self
         menu.addItem(configItem)
         menu.addItem(.separator())
-        let chooseItem = NSMenuItem(title: "选择 corplink-rs 程序…", action: #selector(chooseBinary), keyEquivalent: "")
+        chooseItem = NSMenuItem(title: "选择 corplink-rs 程序…", action: #selector(chooseBinary), keyEquivalent: "")
         chooseItem.target = self
         menu.addItem(chooseItem)
         menu.addItem(.separator())
+        let aboutItem = NSMenuItem(title: "关于 CorpLink", action: #selector(showAbout), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
         let quitItem = NSMenuItem(title: "退出 CorpLink", action: #selector(quitClicked), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         statusItem.menu = menu
     }
 
-    @objc private func openClicked() { openWindow() }
+    @objc private func openClicked() {
+        if backend.url == nil { backend.startIfPossible() }
+        else { openWindow() }
+    }
+
+    @objc private func showAbout() {
+        let bundle = Bundle.main
+        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let epoch = bundle.object(forInfoDictionaryKey: "CorpLinkBuildEpoch") as? NSNumber
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+        var lines = ["内置客户端  v" + (version ?? "未知")]
+        if let epoch {
+            lines.append("编译时间  " + formatter.string(from: Date(timeIntervalSince1970: epoch.doubleValue)))
+        }
+        lines.append("当前运行的服务版本和编译时间可在管理窗口查看。")
+        showMessage(lines.joined(separator: "\n"))
+    }
 
     @objc private func toggleVPNClicked() {
         guard !actionInFlight else { return }
@@ -104,7 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         case .connecting, .verifying, .connected, .intranet:
             action = "stop"
             body = [:]
-        case .stopping, .unavailable:
+        case .unavailable:
+            backend.startIfPossible()
+            return
+        case .stopping:
             return
         }
         actionInFlight = true
@@ -130,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             backend.setExecutable(url)
-            backend.startIfPossible()
+            backend.restart()
         }
     }
 
@@ -189,6 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if webView?.url?.absoluteString != url.absoluteString {
             webView?.load(URLRequest(url: url))
         }
+        window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -220,14 +248,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         guard !actionInFlight else { return }
         refreshSequence += 1
         let sequence = refreshSequence
-        backend.readState { [weak self] state, ready, qrPending in
+        backend.readState { [weak self] state, ready, loginPending in
             DispatchQueue.main.async {
                 guard let self, sequence == self.refreshSequence else { return }
                 self.applyStatus(ready ? state : .unavailable)
-                if qrPending && !self.qrPending && self.window?.isKeyWindow != true {
+                if loginPending && !self.loginPending && self.window?.isKeyWindow != true {
                     self.openWindow()
                 }
-                self.qrPending = qrPending
+                self.loginPending = loginPending
             }
         }
     }
@@ -277,9 +305,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             symbolName = "xmark.shield"
             button.contentTintColor = .secondaryLabelColor
             button.toolTip = "CorpLink · 服务不可用"
-            toggleItem.title = "VPN 服务不可用"
-            toggleItem.isEnabled = false
+            toggleItem.title = backend.url == nil ? "重新启动管理服务" : "正在等待管理服务…"
+            toggleItem.isEnabled = backend.url == nil
         }
+        let canChange = !actionInFlight && (state == .disconnected || backend.url == nil)
+        configItem.isEnabled = canChange
+        chooseItem.isEnabled = canChange
         button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: button.toolTip)
             ?? NSImage(systemSymbolName: "network", accessibilityDescription: button.toolTip)
         button.image?.isTemplate = true
@@ -315,6 +346,7 @@ final class BackendController {
     }
 
     func restart() {
+        guard process != nil else { startIfPossible(); return }
         perform("shutdown") { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 self?.process?.terminate()
@@ -349,10 +381,11 @@ final class BackendController {
         self.url = URL(string: "http://127.0.0.1:\(port)/?token=\(token)")
         process.terminationHandler = { [weak self] process in
             DispatchQueue.main.async {
+                guard self?.process === process else { return }
                 self?.url = nil
                 self?.process = nil
                 if process.terminationStatus != 0 {
-                    self?.onError?("管理员授权未完成，或本机管理服务已退出（状态码 \(process.terminationStatus)）。请重新打开状态栏菜单启动。")
+                    self?.onError?("管理员授权未完成，或管理服务已退出（状态码 \(process.terminationStatus)）。可从菜单栏选择“重新启动管理服务”。")
                 }
             }
         }
@@ -379,10 +412,15 @@ final class BackendController {
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        URLSession.shared.dataTask(with: request) { _, response, error in
+        URLSession.shared.dataTask(with: request) { data, response, error in
             if let error { completion?(.failure(error)); return }
             guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-                completion?(.failure(BackendError.requestFailed))
+                if let data, let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let reason = body["error"] as? String {
+                    completion?(.failure(BackendError.rejected(reason)))
+                } else {
+                    completion?(.failure(BackendError.requestFailed))
+                }
                 return
             }
             completion?(.success(()))
@@ -410,7 +448,7 @@ final class BackendController {
                 completion(.unavailable, false, false)
                 return
             }
-            completion(status, true, payload["qr_image"] is String)
+            completion(status, true, payload["qr_image"] is String || payload["input_kind"] is String)
         }.resume()
     }
 
@@ -469,12 +507,13 @@ final class BackendController {
 }
 
 enum BackendError: LocalizedError {
-    case notReady, badURL, requestFailed
+    case notReady, badURL, requestFailed, rejected(String)
     var errorDescription: String? {
         switch self {
         case .notReady: return "管理服务尚未启动。"
         case .badURL: return "管理服务地址无效。"
         case .requestFailed: return "管理服务请求失败。"
+        case .rejected(let reason): return reason
         }
     }
 }

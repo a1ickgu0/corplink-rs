@@ -1,7 +1,6 @@
+use bindgen::callbacks::{IntKind, ParseCallbacks};
 use std::env;
 use std::path::PathBuf;
-use bindgen::callbacks::{IntKind, ParseCallbacks};
-
 
 #[derive(Debug)]
 struct DefineParser;
@@ -17,6 +16,21 @@ impl ParseCallbacks for DefineParser {
 }
 
 fn main() {
+    // Bindgen restricts Cargo's change tracking to headers. Also track the embedded UI
+    // and Rust sources so the build stamp follows the binary, including incremental builds.
+    for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let epoch = match env::var("SOURCE_DATE_EPOCH") {
+        Ok(value) => value.parse::<u64>().expect("invalid SOURCE_DATE_EPOCH"),
+        Err(_) => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before Unix epoch")
+            .as_secs(),
+    };
+    println!("cargo:rustc-env=CORPLINK_BUILD_EPOCH={epoch}");
+
     // Tell cargo to look for shared libraries in the specified directory
     println!("cargo:rustc-link-search=./libwg");
 
@@ -35,13 +49,9 @@ fn main() {
         .header("./libwg/libwg.h")
         // Tell cargo to invalidate the built crate whenever any of the
         // included header files changed.
-        .parse_callbacks(Box::new(
-            bindgen::CargoCallbacks,
-        ))
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks))
         // parse number define macro as i32 instead of u32
-        .parse_callbacks(Box::new(
-            DefineParser,
-        ))
+        .parse_callbacks(Box::new(DefineParser))
         // Finish the builder and generate the bindings.
         .generate()
         // Unwrap the Result and panic on failure.

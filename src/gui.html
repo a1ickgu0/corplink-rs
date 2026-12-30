@@ -4,545 +4,157 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CorpLink</title>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --canvas: #f5f6f8;
-      --surface: #ffffff;
-      --inset: #f7f8fa;
-      --line: #e4e6eb;
-      --text: #202127;
-      --muted: #69707d;
-      --subtle: #8a909b;
-      --accent: #146ad8;
-      --accent-hover: #075dc8;
-      --accent-soft: #e9f2ff;
-      --success: #248450;
-      --warning: #a16610;
-      --danger: #c53c39;
-      --shadow: 0 1px 2px rgba(22, 30, 44, .04), 0 8px 24px rgba(22, 30, 44, .035);
-    }
-    * { box-sizing: border-box; }
-    html { min-height: 100%; }
-    body {
-      min-height: 100vh;
-      margin: 0;
-      background: var(--canvas);
-      color: var(--text);
-      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      -webkit-font-smoothing: antialiased;
-    }
-    button, input, select, textarea { font: inherit; }
-    button { cursor: pointer; }
-    button:disabled { cursor: default; }
-    .app {
-      width: min(1200px, 100%);
-      height: 100vh;
-      min-height: 100vh;
-      margin: 0 auto;
-      padding: clamp(18px, 3vw, 34px);
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .app-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 1px 2px 4px; }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand-mark {
-      width: 42px; height: 42px; display: grid; place-items: center;
-      border-radius: 12px; background: var(--accent); color: white;
-      box-shadow: 0 4px 12px rgba(20, 106, 216, .17);
-      font-size: 19px; font-weight: 730; letter-spacing: -.04em;
-    }
-    .brand-name { font-size: 19px; line-height: 1.2; font-weight: 700; letter-spacing: -.025em; }
-    .brand-subtitle { margin-top: 2px; color: var(--muted); font-size: 12px; }
-    .local-badge {
-      display: inline-flex; align-items: center; gap: 7px;
-      border: 1px solid var(--line); border-radius: 999px;
-      padding: 6px 10px; color: var(--muted); background: var(--surface);
-      font-size: 11px; white-space: nowrap;
-    }
-    .local-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
-    .surface { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
-    .connection {
-      padding: 23px 25px 0;
-      display: grid;
-      grid-template-columns: minmax(230px, 1fr) minmax(300px, .92fr);
-      column-gap: clamp(24px, 5vw, 68px);
-      align-items: start;
-    }
-    .eyebrow {
-      margin: 0 0 16px; color: var(--muted); font-size: 11px;
-      font-weight: 650; letter-spacing: .08em;
-    }
-    .status-heading { display: flex; align-items: flex-start; gap: 15px; }
-    .status-indicator {
-      width: 47px; height: 47px; flex: 0 0 auto;
-      display: grid; place-items: center;
-      border-radius: 15px; background: #f0f1f3;
-    }
-    .status-indicator::after { content: ""; width: 13px; height: 13px; border-radius: 50%; background: #90949e; }
-    .status-indicator.on { background: #e7f5ec; }
-    .status-indicator.on::after { background: var(--success); box-shadow: 0 0 0 4px rgba(36, 132, 80, .12); }
-    .status-indicator.connecting, .status-indicator.stopping { background: #fff2dc; }
-    .status-indicator.connecting::after, .status-indicator.stopping::after { background: var(--warning); }
-    .status-indicator.intranet { background: var(--accent-soft); }
-    .status-indicator.intranet::after { background: var(--accent); }
-    .status-heading h1 { margin: -1px 0 4px; font-size: clamp(24px, 2.4vw, 29px); line-height: 1.18; letter-spacing: -.035em; font-weight: 710; }
-    .status-heading p { margin: 0; max-width: 34em; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-    .control-label { display: block; margin: 1px 0 7px; color: var(--muted); font-size: 12px; font-weight: 620; }
-    .profile-row { display: flex; gap: 8px; }
-    select, input, textarea {
-      color: var(--text); background: var(--surface); border: 1px solid var(--line);
-      border-radius: 9px; outline: none;
-    }
-    select, input { min-width: 0; min-height: 39px; padding: 8px 11px; }
-    select { flex: 1; }
-    button {
-      min-height: 39px; padding: 8px 13px; border: 1px solid var(--line);
-      border-radius: 9px; color: var(--text); background: var(--inset);
-      font-weight: 570; transition: background-color .14s ease, transform .12s ease, border-color .14s ease;
-    }
-    button:hover:not(:disabled) { background: #eceef2; }
-    button:active:not(:disabled) { transform: scale(.98); }
-    button:disabled { opacity: .48; }
-    button.primary { color: white; background: var(--accent); border-color: var(--accent); font-weight: 650; }
-    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-    button.quiet { background: transparent; color: var(--accent); border-color: transparent; }
-    button.quiet:hover:not(:disabled) { background: var(--accent-soft); }
-    button.icon-button { width: 39px; flex: 0 0 39px; padding: 0; font-size: 20px; font-weight: 400; line-height: 1; }
-    .action-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
-    .action-row .primary { min-width: 86px; }
-    .inline-feedback { min-height: 17px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
-    .inline-feedback.error { color: var(--danger); }
-    .auth {
-      grid-column: 1 / -1; border-top: 1px solid var(--line); margin-top: 18px;
-    }
-    .auth summary {
-      list-style: none; display: flex; align-items: baseline; gap: 12px;
-      padding: 13px 0; cursor: pointer; font-size: 12px; font-weight: 630;
-    }
-    .auth summary::-webkit-details-marker, .editor summary::-webkit-details-marker { display: none; }
-    .auth summary::before { content: "›"; color: var(--subtle); font-size: 17px; line-height: .5; transition: transform .14s ease; }
-    .auth[open] summary::before { transform: rotate(90deg); }
-    .auth summary small { color: var(--muted); font-size: 11px; font-weight: 400; }
-    .auth-fields { display: flex; gap: 8px; padding: 0 0 16px 16px; max-width: 460px; }
-    .auth-fields input { flex: 1; }
-    .qr-dialog {
-      width: min(25rem, calc(100% - 2rem));
-      max-height: calc(100% - 2rem);
-      padding: 1.25rem;
-      text-align: center;
-      color: var(--text);
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 16px;
-      box-shadow: var(--shadow);
-    }
-    .qr-dialog::backdrop { background: rgb(0 0 0 / .45); }
-    .qr-dialog h2 { margin: 0; font-size: 1.125rem; }
-    .qr-dialog p { margin: .25rem 0 .75rem; color: var(--muted); }
-    .qr-dialog img {
-      display: block;
-      width: min(100%, 20rem, 55vh);
-      height: auto;
-      margin: 0 auto .75rem;
-    }
-    .editor { overflow: hidden; flex: 0 0 auto; }
-    .editor summary {
-      list-style: none; display: flex; align-items: center; justify-content: space-between;
-      gap: 14px; min-height: 59px; padding: 13px 22px; cursor: pointer;
-    }
-    .editor summary:hover { background: var(--inset); }
-    .section-title { display: block; font-size: 14px; font-weight: 670; line-height: 1.2; }
-    .section-subtitle { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 400; }
-    .editor-meta { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
-    .editor-meta.unsaved { color: var(--warning); }
-    .chevron { color: var(--subtle); font-size: 18px; line-height: 1; transition: transform .16s ease; }
-    .editor[open] .chevron { transform: rotate(180deg); }
-    .editor-body { border-top: 1px solid var(--line); padding: 16px 20px 18px; }
-    .editor textarea {
-      display: block; width: 100%; min-height: 240px; height: min(38vh, 380px); resize: vertical;
-      padding: 13px 15px; background: var(--inset); color: var(--text);
-      font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2;
-    }
-    .editor-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 11px; }
-    .editor-footer p { margin: 0; color: var(--muted); font-size: 11px; }
-    .editor-actions { display: flex; gap: 8px; }
-    .activity {
-      display: flex; flex: 1 1 350px; flex-direction: column; min-height: 310px;
-      padding: 17px 20px 20px;
-    }
-    .activity-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
-    .activity-header h2 { margin: 0; font-size: 14px; font-weight: 670; }
-    .activity-actions { display: flex; align-items: center; gap: 10px; }
-    .activity-actions button { min-height: 31px; padding: 5px 10px; font-size: 11px; }
-    .hint { color: var(--muted); font-size: 11px; }
-    .logbox {
-      min-height: 230px; flex: 1; overflow: auto; overscroll-behavior: contain;
-      padding: 12px 15px; background: var(--inset); border: 1px solid var(--line);
-      border-radius: 10px; user-select: text;
-      font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    .logbox.empty { display: grid; place-items: center; color: var(--muted); text-align: center; }
-    .logbox.empty::before { content: "暂无运行日志\a连接后可在这里查看状态和诊断信息"; white-space: pre; font: 12px/1.7 -apple-system, BlinkMacSystemFont, sans-serif; }
-    .log-line { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .log-line.warn { color: var(--warning); }
-    .log-line.error { color: var(--danger); }
-    .log-line.gui { color: var(--accent); }
-    .footer { color: var(--subtle); font-size: 11px; text-align: center; padding: 0 0 1px; }
-    :is(button, select, input, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    @media (max-width: 760px) {
-      .app { padding: 17px; gap: 13px; }
-      .connection { grid-template-columns: 1fr; gap: 22px; padding: 20px 20px 0; }
-      .auth { margin-top: 0; }
-      .activity { min-height: 300px; }
-      .editor-meta { display: none; }
-    }
-    @media (max-width: 480px) {
-      .local-badge { display: none; }
-      .action-row .quiet { padding-inline: 8px; }
-      .auth summary small { display: none; }
-      .activity-actions { gap: 5px; }
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --canvas: #1d1e21; --surface: #292a2e; --inset: #222327; --line: #3b3d43;
-        --text: #f2f3f5; --muted: #aaadb5; --subtle: #888c96;
-        --accent: #5a9eff; --accent-hover: #367fe8; --accent-soft: #283e5a;
-        --success: #4ac77f; --warning: #e2ad59; --danger: #ff7673;
-        --shadow: 0 1px 2px rgba(0, 0, 0, .12), 0 8px 24px rgba(0, 0, 0, .1);
-      }
-      .brand-mark { color: #132b4a; }
-      button.primary { color: #102441; }
-      .status-indicator { background: #383a40; }
-      .status-indicator.on { background: #254232; }
-      .status-indicator.connecting, .status-indicator.stopping { background: #493b29; }
-      button:hover:not(:disabled) { background: #393b42; }
-      button.quiet:hover:not(:disabled) { background: var(--accent-soft); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      button, .chevron, .auth summary::before { transition: none; }
-      button:active:not(:disabled) { transform: none; }
-    }
-    @media (prefers-contrast: more) {
-      :root { --line: #787e89; --muted: #505762; }
-      .surface, select, input, textarea, button { border-width: 2px; }
-    }
-    @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-      :root { --muted: #c0c3ca; }
-    }
-    @media (prefers-reduced-transparency: reduce) {
-      .surface, .local-badge { backdrop-filter: none; }
-    }
-  </style>
+  <style>/* styles */</style>
 </head>
 <body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M6.2 5.6a9 9 0 1 0 11.6 0"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5v6C3.5 17 9 21 12 22c3-1 8.5-5 8.5-10.5v-6Z"/><path d="m8.5 12 2.5 2.5 4.8-5"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2.5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12.5" height="13" rx="2.4"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M3 12h11m4 0h3"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="pencil" viewBox="0 0 24 24"><path d="m4 15 12-12a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1Z M14 5l5 5"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.75"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+  </svg>
   <main class="app">
     <header class="app-header">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">C</span>
-        <div><div class="brand-name">CorpLink</div><div class="brand-subtitle">企业网络连接</div></div>
+        <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#1665e8"/>
+          <g fill="none" stroke="white" stroke-width="3.4" stroke-linecap="round" transform="rotate(-42 20 20)">
+            <path d="M18 13h-5a7 7 0 0 0 0 14h5m4 0h5a7 7 0 0 0 0-14h-5M14 20h12"/>
+          </g>
+        </svg>
+        CorpLink <span id="version" aria-label="版本"></span>
       </div>
-      <span class="local-badge">仅此 Mac 可访问</span>
+      <div class="build">
+        <svg class="icon" aria-hidden="true"><use href="#clock"/></svg>
+        <span>编译时间</span><time id="builtAt">读取中…</time>
+        <button id="copyBuild" class="icon-btn" aria-label="复制版本和编译时间" title="复制版本和编译时间" disabled><svg class="icon" aria-hidden="true"><use href="#copy"/></svg></button>
+      </div>
     </header>
+    <p id="update" role="status" hidden>检测到程序已更新。请退出并重新打开 CorpLink，让管理服务和客户端使用同一版本。</p>
 
-    <section class="connection surface" aria-label="连接状态与操作">
-      <div class="connection-summary">
-        <p class="eyebrow">连接状态</p>
-        <div class="status-heading">
-          <span class="status-indicator" id="dot" aria-hidden="true"></span>
-          <div><h1 id="stateText">正在读取状态</h1><p id="sub">请稍候…</p></div>
+    <section id="connection" data-state="loading" aria-label="企业网络连接">
+      <div class="overview">
+        <svg id="waves" viewBox="0 0 1000 180" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="summary">
+          <div class="kicker"><span class="indicator"></span><span id="stage">连接状态</span></div>
+          <h1 id="stateText" aria-live="polite" aria-atomic="true">正在读取状态</h1>
+          <p id="sub">正在联系本机管理服务…</p>
+          <button id="showQr" hidden>显示登录二维码</button>
         </div>
+        <button class="power" id="action" disabled>
+          <span class="disk"><svg class="icon" aria-hidden="true"><use href="#power"/></svg></span>
+          <span id="actionText">请稍候</span>
+        </button>
       </div>
-      <div class="connection-controls">
-        <label class="control-label" for="profile">当前配置</label>
-        <div class="profile-row">
-          <select id="profile" aria-label="当前配置"></select>
-          <button class="icon-button" id="newProfile" type="button" title="新建配置" aria-label="新建配置">＋</button>
+      <form id="authPanel" hidden>
+        <label for="authInput" id="authLabel">登录验证码</label>
+        <input id="authInput" type="text" maxlength="256" autocomplete="one-time-code" placeholder="请输入验证码" required>
+        <button class="primary" id="sendInput">提交验证码</button>
+      </form>
+      <div class="profiles">
+        <label for="profile"><svg class="icon" aria-hidden="true"><use href="#sliders"/></svg>连接配置</label>
+        <div class="select-wrap">
+          <select id="profile" aria-label="连接配置" disabled></select>
+          <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
         </div>
-        <div class="action-row">
-          <button class="primary" id="start" type="button">连接</button>
-          <button id="stop" type="button" disabled>断开</button>
-          <button class="quiet" id="editConfig" type="button">编辑配置</button>
-        </div>
-        <p class="inline-feedback" id="toast" role="status" aria-live="polite"></p>
+        <button id="editConfig" disabled><svg class="icon" aria-hidden="true"><use href="#pencil"/></svg>编辑配置</button>
+        <button id="newProfile" disabled><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>新建配置</button>
       </div>
-      <details class="auth" id="authPanel">
-        <summary><span>登录验证码</span><small>仅在客户端提示时输入</small></summary>
-        <div class="auth-fields">
-          <input id="authInput" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="邮件验证码或双重验证码" aria-label="登录验证码">
-          <button id="sendInput" type="button">发送</button>
-        </div>
-      </details>
+      <p id="feedback" role="alert"></p>
     </section>
 
-    <details class="editor surface" id="editor">
-      <summary>
-        <span><span class="section-title">配置详情</span><span class="section-subtitle">查看或编辑完整的 JSON 配置</span></span>
-        <span class="editor-meta" id="editorMeta">默认配置</span>
-        <span class="chevron" aria-hidden="true">⌄</span>
-      </summary>
-      <div class="editor-body">
-        <textarea id="config" spellcheck="false" aria-label="配置文件 JSON"></textarea>
-        <div class="editor-footer">
-          <p>配置仅保存在本机文件中。修改后请保存，再连接。</p>
-          <div class="editor-actions">
-            <button id="discard" type="button">放弃修改</button>
-            <button class="primary" id="save" type="button">保存配置</button>
-          </div>
+    <section class="activity" aria-labelledby="activityTitle">
+      <div class="toolbar">
+        <h2 id="activityTitle"><svg class="icon" aria-hidden="true"><use href="#terminal"/></svg>运行日志</h2>
+        <span id="logCount">0 条</span>
+        <div class="search">
+          <svg class="icon" aria-hidden="true"><use href="#searchIcon"/></svg>
+          <input type="search" id="search" aria-label="搜索日志" placeholder="搜索日志" autocomplete="off">
         </div>
-      </div>
-    </details>
-
-    <section class="activity surface" aria-labelledby="activityTitle">
-      <div class="activity-header">
-        <h2 id="activityTitle">运行日志</h2>
-        <div class="activity-actions">
-          <span class="hint" id="logCount">0 条</span>
-          <span class="hint" id="copyStatus" role="status"></span>
-          <button id="copyLogs" type="button" disabled>复制日志</button>
+        <div class="select-wrap">
+          <select id="level" aria-label="日志级别">
+            <option value="all">全部级别</option>
+            <option value="issues">警告与错误</option>
+            <option value="error">仅错误</option>
+          </select>
+          <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
         </div>
+        <button id="copyLogs" disabled><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>复制日志</span></button>
       </div>
-      <div class="logbox empty" id="logs" role="log" aria-live="polite" aria-label="运行日志"></div>
+      <div id="logs" hidden role="region" aria-label="运行日志内容" tabindex="0"></div>
+      <div id="empty">
+        <svg viewBox="0 0 76 60" aria-hidden="true">
+          <rect x="14" y="8" width="46" height="40" rx="7" transform="rotate(-10 37 28)" fill="var(--tint)" stroke="var(--outline)"/>
+          <rect x="16" y="11" width="48" height="40" rx="7" fill="var(--surface)" stroke="var(--outline)" stroke-width="1.5"/>
+          <path d="M17 22h46" stroke="var(--outline)"/>
+          <path d="M23 17h1m4 0h1m4 0h1m-8 13 5 5-5 5m10 0h11" fill="none" stroke="var(--accent)" stroke-linecap="round" stroke-width="2.5"/>
+        </svg>
+        <strong id="emptyTitle">暂无运行日志</strong>
+        <span id="emptyHint">连接时，登录和网络状态会显示在这里。</span>
+        <button id="resetFilter" hidden>清除筛选</button>
+      </div>
+      <footer>
+        <span id="local"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span id="service">正在读取本机服务状态</span></span>
+        <button id="latest" class="quiet" hidden><svg class="icon" aria-hidden="true"><use href="#down"/></svg>回到最新</button>
+        <label><input id="follow" type="checkbox" checked>自动滚动</label>
+      </footer>
     </section>
-
-    <footer class="footer">CorpLink 管理服务仅在本机运行</footer>
   </main>
+  <div id="toast" role="status"></div>
 
-  <dialog class="qr-dialog" id="qrDialog" aria-labelledby="qrTitle" aria-describedby="qrHelp">
-    <h2 id="qrTitle">扫码登录</h2>
-    <p id="qrHelp">请用手机扫描二维码并确认登录。</p>
-    <img id="qrImage" alt="登录二维码">
-    <button id="qrCancel" type="button" autofocus>取消连接</button>
+  <dialog id="editor" aria-labelledby="editorTitle">
+    <form id="editorForm" novalidate>
+      <div class="dialog-head">
+        <h2 id="editorTitle">编辑配置</h2>
+        <button class="icon-btn" type="button" id="closeEditor" aria-label="关闭配置"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div class="dialog-body">
+        <label id="nameField">配置名称<input id="name" maxlength="48" placeholder="例如 office" autocomplete="off"></label>
+        <div class="switcher">
+          <button id="basicMode" type="button" aria-pressed="true">基本设置</button>
+          <button id="jsonMode" type="button" aria-pressed="false">高级 JSON</button>
+        </div>
+        <div id="basic">
+          <label>企业代码<input id="company" autocomplete="off" placeholder="企业提供的公司代码"></label>
+          <label>用户名<input id="username" autocomplete="off" placeholder="企业账号或邮箱"></label>
+          <label>登录方式
+            <select id="platform">
+              <option value="">自动选择</option><option value="lark">飞书扫码</option>
+              <option value="ldap">LDAP</option><option value="feilian">飞连账号</option><option value="OIDC">OIDC</option>
+            </select>
+          </label>
+          <label id="passwordField">密码<input id="password" type="password" autocomplete="off" placeholder="按登录方式填写"></label>
+        </div>
+        <textarea id="config" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="配置文件 JSON" hidden></textarea>
+        <p id="editorHint">配置保存在本机。高级 JSON 可编辑全部字段，可能包含敏感信息。</p>
+        <p id="editorError" role="alert"></p>
+      </div>
+      <div class="dialog-actions">
+        <span id="dirty" role="status"></span>
+        <button type="button" id="discard">取消</button>
+        <button class="primary" id="save">保存配置</button>
+      </div>
+    </form>
   </dialog>
 
-  <script>
-    const token = window.CORPLINK_TOKEN;
-    const headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token};
-    const $ = id => document.getElementById(id);
-    let selected = 'default';
-    let dirty = false;
-    let currentLogs = [];
-    let defaultConfigName = '';
-    let refreshSequence = 0;
-
-    async function api(path, options = {}) {
-      const response = await fetch(path, {...options, headers: {...headers, ...options.headers}});
-      let data;
-      try { data = await response.json(); } catch { data = {error: '服务返回无效数据'}; }
-      if (!response.ok) throw Error(data.error || '请求失败 ' + response.status);
-      return data;
-    }
-
-    function toast(message, error = false) {
-      $('toast').textContent = message;
-      $('toast').classList.toggle('error', error);
-    }
-
-    function updateEditorMeta(message) {
-      const defaultLabel = '默认配置' + (defaultConfigName ? ' · ' + defaultConfigName : '');
-      $('editorMeta').textContent = message || (selected === 'default' ? defaultLabel : selected);
-      $('editorMeta').classList.toggle('unsaved', dirty);
-    }
-
-    async function loadConfig(name) {
-      selected = name;
-      $('profile').value = name;
-      try {
-        const data = await api('/api/config?name=' + encodeURIComponent(name));
-        const parsed = JSON.parse(data.content);
-        $('config').value = JSON.stringify(parsed, null, 2);
-        dirty = false;
-        updateEditorMeta();
-        if (!parsed.company_name || !parsed.username) $('editor').open = true;
-      } catch {
-        $('config').value = JSON.stringify({company_name: '', username: '', platform: 'ldap'}, null, 2);
-        dirty = true;
-        $('editor').open = true;
-        updateEditorMeta('待保存');
-        toast('请填写企业名称和用户名，然后保存配置。', true);
-      }
-    }
-
-    function syncProfiles(names, defaultName) {
-      defaultConfigName = defaultName || '';
-      const select = $('profile');
-      const previous = Array.from(select.options, option => option.value);
-      if (previous.length !== names.length || previous.some((name, index) => name !== names[index])) {
-        select.replaceChildren();
-        for (const name of names) {
-          const option = document.createElement('option');
-          option.value = name;
-          option.textContent = name === 'default' ? '默认配置' : name;
-          select.append(option);
-        }
-      }
-      for (const option of select.options) {
-        const label = '默认配置' + (defaultConfigName ? ' · ' + defaultConfigName : '');
-        if (option.value === 'default' && option.textContent !== label) option.textContent = label;
-      }
-      select.value = selected;
-    }
-
-    function appendLogLine(line) {
-      const row = document.createElement('div');
-      row.className = 'log-line';
-      if (line.includes('[ERROR]')) row.classList.add('error');
-      else if (line.includes('[WARN]')) row.classList.add('warn');
-      else if (line.startsWith('[GUI]')) row.classList.add('gui');
-      row.textContent = line;
-      $('logs').append(row);
-    }
-
-    function renderLogs(lines) {
-      const next = Array.isArray(lines) ? lines : [];
-      if (next.length === currentLogs.length && next.every((line, index) => line === currentLogs[index])) return;
-      const box = $('logs');
-      const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-      const incremental = next.length >= currentLogs.length && currentLogs.every((line, index) => line === next[index]);
-      if (!incremental) box.replaceChildren();
-      for (const line of (incremental ? next.slice(currentLogs.length) : next)) appendLogLine(line);
-      currentLogs = next.slice();
-      box.classList.toggle('empty', next.length === 0);
-      $('logCount').textContent = next.length + ' 条';
-      $('copyLogs').disabled = next.length === 0;
-      $('copyStatus').textContent = '';
-      if (follow || next.length === 0) box.scrollTop = box.scrollHeight;
-    }
-
-    async function copyLogs() {
-      const content = currentLogs.join('\n');
-      if (!content) return;
-      let copied = false;
-      const field = document.createElement('textarea');
-      field.value = content;
-      field.readOnly = true;
-      field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-      document.body.append(field);
-      try { field.focus(); field.select(); copied = document.execCommand('copy'); } catch {}
-      finally { field.remove(); }
-      if (!copied && navigator.clipboard?.writeText) {
-        try { await navigator.clipboard.writeText(content); copied = true; } catch {}
-      }
-      $('copyLogs').focus();
-      $('copyStatus').textContent = copied ? '已复制' : '复制失败，请选中日志后按 ⌘C';
-    }
-
-    function renderQrImage(image) {
-      const dialog = $('qrDialog');
-      const qr = $('qrImage');
-      if (image) {
-        const src = 'data:image/png;base64,' + image;
-        if (qr.getAttribute('src') !== src) qr.src = src;
-        if (!dialog.open) dialog.showModal();
-      } else {
-        if (dialog.open) dialog.close();
-        qr.removeAttribute('src');
-      }
-    }
-
-    async function refresh() {
-      const sequence = ++refreshSequence;
-      try {
-        const data = await api('/api/state');
-        if (sequence !== refreshSequence) return;
-        syncProfiles(data.profiles, data.default_config_name);
-        if (!dirty && $('editorMeta').textContent === '默认配置') updateEditorMeta();
-        const status = data.status || (data.connected ? 'connected' : 'disconnected');
-        $('dot').className = 'status-indicator' + ({connected: ' on', connecting: ' connecting', verifying: ' connecting', intranet: ' intranet', stopping: ' stopping'}[status] || '');
-        $('stateText').textContent = ({connected: 'VPN 已连接', connecting: '正在连接', verifying: '等待 VPN 握手', intranet: '企业内网模式', stopping: '正在断开', disconnected: '未连接'})[status] || '状态未知';
-        $('sub').textContent = status === 'verifying'
-          ? '隧道已配置，正在确认对端可达'
-          : data.running
-            ? '正在使用 ' + (data.profile === 'default' ? '默认配置' : data.profile || '当前配置')
-            : data.last_exit || '选择配置后连接企业网络';
-        $('start').disabled = data.running;
-        $('stop').disabled = !data.running || status === 'stopping';
-        $('stop').textContent = status === 'connecting' || status === 'verifying' ? '取消连接' : status === 'intranet' ? '断开连接' : '断开';
-        renderQrImage(data.qr_image);
-        renderLogs(data.logs);
-      } catch (error) {
-        if (sequence !== refreshSequence) return;
-        renderQrImage(null);
-        $('stateText').textContent = '服务不可用';
-        $('sub').textContent = '无法读取本机管理服务';
-        toast(error.message, true);
-      }
-    }
-
-    $('profile').addEventListener('change', event => {
-      if (dirty) {
-        event.target.value = selected;
-        $('editor').open = true;
-        toast('请先保存或放弃当前修改。', true);
-        return;
-      }
-      toast('');
-      loadConfig(event.target.value);
-    });
-    $('config').addEventListener('input', () => { dirty = true; updateEditorMeta('未保存'); });
-    $('editConfig').addEventListener('click', () => { $('editor').open = true; $('config').focus(); });
-    $('discard').addEventListener('click', () => { loadConfig(selected); toast('已放弃未保存的修改。'); });
-    $('newProfile').addEventListener('click', async () => {
-      if (dirty) { $('editor').open = true; toast('请先保存或放弃当前修改。', true); return; }
-      const name = prompt('新配置名称（英文、数字、-、_）');
-      if (!name) return;
-      if (!/^[A-Za-z0-9_-]{1,48}$/.test(name) || name === 'default') { toast('名称格式不正确。', true); return; }
-      if (Array.from($('profile').options).some(option => option.value === name)) { await loadConfig(name); return; }
-      try {
-        await api('/api/config', {method: 'POST', body: JSON.stringify({name, content: JSON.stringify({company_name: '', username: '', platform: 'ldap'}, null, 2)})});
-        selected = name;
-        await refresh();
-        await loadConfig(name);
-        toast('新配置已创建，请填写信息并保存。');
-      } catch (error) { toast(error.message, true); }
-    });
-    $('save').addEventListener('click', async () => {
-      try {
-        JSON.parse($('config').value);
-        await api('/api/config', {method: 'POST', body: JSON.stringify({name: selected, content: $('config').value})});
-        dirty = false;
-        updateEditorMeta('已保存');
-        toast('配置已保存。');
-      } catch (error) { toast(error.message, true); }
-    });
-    $('start').addEventListener('click', async () => {
-      if (dirty) { $('editor').open = true; toast('请先保存当前配置。', true); return; }
-      try {
-        await api('/api/start', {method: 'POST', body: JSON.stringify({name: selected})});
-        toast('客户端正在启动…');
-        await refresh();
-      } catch (error) { toast(error.message, true); }
-    });
-    $('stop').addEventListener('click', async () => {
-      try {
-        await api('/api/stop', {method: 'POST', body: '{}'});
-        toast('客户端已停止。');
-        await refresh();
-      } catch (error) { toast(error.message, true); }
-    });
-    $('qrCancel').addEventListener('click', () => $('stop').click());
-    $('qrDialog').addEventListener('cancel', event => {
-      event.preventDefault();
-      $('stop').click();
-    });
-    $('sendInput').addEventListener('click', async () => {
-      const input = $('authInput');
-      const value = input.value.trim();
-      if (!value) { toast('请先输入验证码。', true); return; }
-      try {
-        await api('/api/input', {method: 'POST', body: JSON.stringify({value})});
-        input.value = '';
-        toast('验证码已发送。');
-        input.focus();
-      } catch (error) { toast(error.message, true); }
-    });
-    $('authInput').addEventListener('keydown', event => {
-      if (event.key === 'Enter') $('sendInput').click();
-    });
-    $('copyLogs').addEventListener('click', copyLogs);
-    loadConfig(selected).then(refresh);
-    setInterval(refresh, 1800);
-  </script>
+  <dialog id="qrDialog" aria-labelledby="qrTitle" aria-describedby="qrHelp">
+    <h2 id="qrTitle" tabindex="-1" autofocus>扫码登录</h2>
+    <p id="qrHelp">请用手机扫描二维码，并在手机上确认登录。</p>
+    <img id="qrImage" alt="登录二维码">
+    <p id="qrError" role="alert"></p>
+    <div class="qr-actions">
+      <button id="qrCancel">取消连接</button>
+      <button id="qrHide">暂时收起</button>
+    </div>
+  </dialog>
+  <script>/* scripts */</script>
 </body>
 </html>

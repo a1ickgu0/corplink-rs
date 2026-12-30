@@ -22,7 +22,7 @@ use crate::config::{
     Config, WgConf, PLATFORM_CORPLINK, PLATFORM_LARK, PLATFORM_LDAP, PLATFORM_OIDC,
     STRATEGY_DEFAULT, STRATEGY_LATENCY,
 };
-use crate::qrcode::TerminalQrCode;
+use crate::qrcode::{QrPopup, TerminalQrCode};
 use crate::resp::*;
 use crate::state::State;
 use crate::totp::{totp_offset, TIME_STEP};
@@ -390,21 +390,26 @@ impl Client {
         }
     }
 
-    async fn get_otp_uri_from_tps(
-        &mut self,
-        method: &str,
-        url: &String,
-        token: &String,
-    ) -> Result<String, Error> {
+    fn display_login_qr(
+        url: &str,
+        qr_mode: &str,
+        qr_target_size: u32,
+    ) -> Result<Option<QrPopup>, Error> {
         let code = TerminalQrCode::from_bytes(url.as_bytes());
+        // GUI 会收集标准输出。只发送图片信号，不能把一次性链接或终端二维码写入日志。
+        if crate::gui::child_signals_enabled() {
+            return code
+                .open_as_png(qr_target_size)
+                .map(Some)
+                .map_err(|e| Error::Error(format!("无法显示登录二维码：{e}")));
+        }
+
         // 显示策略（qr_display，缺省 auto）：
         //   auto     —— 终端宽高都放得下才在终端渲染，否则自动改用图片弹窗
         //   terminal —— 强制终端渲染，放不下时提示放大窗口/缩小字体
         //   png      —— 强制图片弹窗，失败回退终端渲染
         //   both     —— 两者都显示
         // 链接是给 CorpLink/Lark 客户端扫码用的 OTP URL，浏览器打开没有内容属正常。
-        let qr_mode = self.conf.qr_display.as_deref().unwrap_or("auto");
-        let qr_target_size = self.conf.qr_image_size.unwrap_or(640);
         let terminal_size = utils::terminal_size();
         let (cols, rows) = terminal_size.unwrap_or((0, 0));
         let display_plan = code.display_plan(qr_mode, terminal_size);
@@ -431,8 +436,7 @@ impl Client {
             }
             code.print();
         }
-        // 扫码轮询结束时释放弹窗，成功或失败都清除本次 GUI 二维码。
-        let _qr_popup = if display_plan.show_png {
+        let popup = if display_plan.show_png {
             match code.open_as_png(qr_target_size) {
                 Ok(popup) => {
                     if let Some(file) = &popup.file {
@@ -454,6 +458,21 @@ impl Client {
         } else {
             None
         };
+        Ok(popup)
+    }
+
+    async fn get_otp_uri_from_tps(
+        &mut self,
+        method: &str,
+        url: &String,
+        token: &String,
+    ) -> Result<String, Error> {
+        // 扫码轮询结束时释放弹窗，成功或失败都清除本次 GUI 二维码。
+        let _qr_popup = Self::display_login_qr(
+            url,
+            self.conf.qr_display.as_deref().unwrap_or("auto"),
+            self.conf.qr_image_size.unwrap_or(640),
+        )?;
         match method {
             PLATFORM_LARK | PLATFORM_OIDC => {
                 // 轮询 check_tps_token 检测扫码是否完成：
@@ -751,6 +770,7 @@ impl Client {
         self.request_email_code().await?;
 
         log::info!("input your code from email:");
+        crate::signal_gui_status("email_code");
         let input = utils::read_line().await?;
         let code = input.trim();
         let mut m = Map::new();
@@ -764,9 +784,8 @@ impl Client {
         match resp.code {
             0 => Ok(resp.data.unwrap().url),
             _ => Err(Error::Error(format!(
-                "failed to login with email code {}: {}",
-                code,
-                resp.message.unwrap()
+                "邮件验证码验证失败（错误码 {}）",
+                resp.code
             ))),
         }
     }
@@ -953,15 +972,12 @@ impl Client {
                 let offset = self.date_offset_sec / TIME_STEP as i32;
                 let raw_otp = totp_offset(code.as_slice(), offset);
                 otp = format!("{:06}", raw_otp.code);
-                log::info!(
-                    "2fa code generated: {}, {} seconds left",
-                    &otp,
-                    raw_otp.secs_left
-                );
+                log::info!("2fa code generated, {} seconds left", raw_otp.secs_left);
             }
         }
         if otp.is_empty() {
             log::info!("input your 2fa code:");
+            crate::signal_gui_status("two_factor");
             otp = utils::read_line().await?;
         }
         let mut m = Map::new();
@@ -1248,6 +1264,43 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_login_qr_output() {
+        const URL: &str = "https://example.invalid/login?state=qr-test";
+        // 用子进程测试真实的 stdout 和环境变量，不影响并行运行的其他测试。
+        if let Ok(mode) = std::env::var("CORPLINK_TEST_QR_MODE") {
+            if let Err(error) = Client::display_login_qr(URL, &mode, 640) {
+                eprintln!("{error}");
+            }
+            return;
+        }
+
+        for (mode, supported) in [("auto", false), ("auto", true), ("terminal", true), ("both", true)] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "client::tests::gui_login_qr_output", "--nocapture"])
+                .env("CORPLINK_TEST_QR_MODE", mode)
+                .env("CORPLINK_GUI_STATE_SIGNAL", "1")
+                .env_remove("CORPLINK_GUI_QR_SIGNAL");
+            if supported {
+                command.env("CORPLINK_GUI_QR_SIGNAL", "1");
+            }
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stderr}");
+            assert!(!stdout.contains(URL) && !stderr.contains(URL));
+            assert!(!stdout.contains('\x1b'));
+            if supported {
+                assert!(stdout.contains("[CORPLINK_GUI_QR] iVBOR"));
+                assert!(stdout.contains("[CORPLINK_GUI_QR] \n"));
+            } else {
+                assert!(!stdout.contains("[CORPLINK_GUI_QR]"));
+                assert!(stderr.contains("重启"));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn vpn_list_logout_resets_saved_login_state() {

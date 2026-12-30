@@ -13,6 +13,20 @@ const MAX_REQUEST_SIZE: usize = 1_048_576;
 const MAX_LOG_LINES: usize = 500;
 const GUI_STATUS_PREFIX: &str = "[CORPLINK_GUI_STATUS] ";
 const GUI_QR_PREFIX: &str = "[CORPLINK_GUI_QR] ";
+const GUI_QR_SIGNAL_ENV: &str = "CORPLINK_GUI_QR_SIGNAL";
+
+#[derive(Serialize)]
+pub struct BuildInfo {
+    version: &'static str,
+    built_at: u64,
+}
+
+pub fn build_info() -> BuildInfo {
+    BuildInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        built_at: env!("CORPLINK_BUILD_EPOCH").parse().unwrap(),
+    }
+}
 
 pub fn child_signals_enabled() -> bool {
     std::env::var_os("CORPLINK_GUI_STATE_SIGNAL").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -21,6 +35,13 @@ pub fn child_signals_enabled() -> bool {
 pub fn signal_qr_image(png: Option<&[u8]>) -> std::io::Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
+    // 更新后仍在运行的旧管理服务只识别状态信号，会把二维码原文收进可复制的日志。
+    if std::env::var(GUI_QR_SIGNAL_ENV).as_deref() != Ok("1") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "管理服务版本过旧，请从菜单栏退出并重新打开 CorpLink，或重启 corplink-rs --gui",
+        ));
+    }
     let image = png.map(|bytes| STANDARD.encode(bytes)).unwrap_or_default();
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{GUI_QR_PREFIX}{image}")?;
@@ -55,6 +76,7 @@ struct AppState {
     token: String,
     profiles_dir: PathBuf,
     default_config: PathBuf,
+    executable_modified: Option<std::time::SystemTime>,
     runtime: Arc<Mutex<Runtime>>,
     shutdown: Arc<AtomicBool>,
 }
@@ -67,10 +89,15 @@ struct Runtime {
     logs: VecDeque<String>,
     last_exit: Option<String>,
     qr_image: Option<String>,
+    input_kind: Option<&'static str>,
 }
 
 #[derive(Serialize)]
 struct StateResponse {
+    build: BuildInfo,
+    update_pending: bool,
+    default_config_missing: bool,
+    input_kind: Option<&'static str>,
     connected: bool,
     running: bool,
     status: ConnectionStatus,
@@ -86,6 +113,8 @@ struct StateResponse {
 struct SaveConfigRequest {
     name: String,
     content: String,
+    #[serde(default)]
+    create: bool,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +158,7 @@ pub async fn run(config_override: Option<PathBuf>) -> anyhow::Result<()> {
         token: token.clone(),
         profiles_dir,
         default_config,
+        executable_modified: executable_modified(),
         runtime: Arc::new(Mutex::new(Runtime {
             child: None,
             stdin: None,
@@ -137,6 +167,7 @@ pub async fn run(config_override: Option<PathBuf>) -> anyhow::Result<()> {
             logs: VecDeque::new(),
             last_exit: None,
             qr_image: None,
+            input_kind: None,
         })),
         shutdown: Arc::new(AtomicBool::new(false)),
     };
@@ -265,7 +296,10 @@ async fn handle_connection(mut stream: TcpStream, state: AppState) -> anyhow::Re
             "<script>window.CORPLINK_TOKEN={}</script>",
             serde_json::to_string(&state.token)?
         );
-        let html = APP_HTML.replace("</head>", &format!("{token_script}</head>"));
+        let html = APP_HTML
+            .replace("/* styles */", include_str!("gui.css"))
+            .replace("/* scripts */", APP_JS)
+            .replace("</head>", &format!("{token_script}</head>"));
         return write_response(&mut stream, 200, "text/html; charset=utf-8", &html).await;
     }
     if !authorized {
@@ -286,9 +320,11 @@ async fn handle_connection(mut stream: TcpStream, state: AppState) -> anyhow::Re
         }
         ("GET", "/api/config") => {
             let name = query_value(target, "name").unwrap_or_else(|| "default".to_string());
-            match profile_path(&state, &name)
-                .and_then(|path| fs::read_to_string(path).map_err(anyhow::Error::from))
-            {
+            let path = match profile_path(&state, &name) {
+                Ok(path) => path,
+                Err(error) => return write_error(&mut stream, 400, &error.to_string()).await,
+            };
+            match fs::read_to_string(path) {
                 Ok(content) => {
                     write_json(
                         &mut stream,
@@ -296,7 +332,9 @@ async fn handle_connection(mut stream: TcpStream, state: AppState) -> anyhow::Re
                     )
                     .await
                 }
-                Err(error) => write_error(&mut stream, 404, &error.to_string()).await,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                    write_error(&mut stream, 404, "配置文件不存在").await,
+                Err(error) => write_error(&mut stream, 500, &format!("无法读取配置文件，{error}")).await,
             }
         }
         ("POST", "/api/config") => {
@@ -320,13 +358,26 @@ async fn handle_connection(mut stream: TcpStream, state: AppState) -> anyhow::Re
             if !parsed.is_object() {
                 return write_error(&mut stream, 400, "配置必须是 JSON 对象").await;
             }
+            if let Err(error) = serde_json::from_value::<crate::config::Config>(parsed.clone()) {
+                return write_error(&mut stream, 400, &format!("请检查配置字段，{error}")).await;
+            }
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(
-                &path,
-                format!("{}\n", serde_json::to_string_pretty(&parsed)?),
-            )?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true).create_new(request.create);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let content = format!("{}\n", serde_json::to_string_pretty(&parsed)?);
+            if let Err(error) = options.open(&path).and_then(|mut f| f.write_all(content.as_bytes())) {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return write_error(&mut stream, 409, "该配置已存在，请换一个名称").await;
+                }
+                return write_error(&mut stream, 500, &format!("无法保存配置，{error}")).await;
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -388,7 +439,8 @@ async fn handle_connection(mut stream: TcpStream, state: AppState) -> anyhow::Re
                     return write_error(&mut stream, 400, &format!("请求错误: {error}")).await
                 }
             };
-            if request.value.len() > 256
+            if request.value.trim().is_empty()
+                || request.value.len() > 256
                 || request.value.contains('\n')
                 || request.value.contains('\r')
             {
@@ -398,11 +450,7 @@ async fn handle_connection(mut stream: TcpStream, state: AppState) -> anyhow::Re
                 .runtime
                 .lock()
                 .map_err(|_| "运行状态锁定失败".to_string())
-                .and_then(|mut runtime| match runtime.stdin.as_mut() {
-                    Some(stdin) => writeln!(stdin, "{}", request.value)
-                        .map_err(|error| format!("发送验证码失败: {error}")),
-                    None => Err("当前没有等待输入的客户端".to_string()),
-                });
+                .and_then(|mut runtime| runtime.send_input(&request.value));
             match result {
                 Ok(()) => write_json(&mut stream, &serde_json::json!({"ok": true})).await,
                 Err(error) => write_error(&mut stream, 409, &error).await,
@@ -456,6 +504,10 @@ fn profiles(state: &AppState) -> anyhow::Result<Vec<String>> {
     Ok(result)
 }
 
+fn executable_modified() -> Option<std::time::SystemTime> {
+    std::env::current_exe().ok()?.metadata().ok()?.modified().ok()
+}
+
 fn state_response(state: &AppState) -> anyhow::Result<StateResponse> {
     let mut runtime = state
         .runtime
@@ -473,9 +525,15 @@ fn state_response(state: &AppState) -> anyhow::Result<StateResponse> {
             runtime.profile = None;
             runtime.status = ConnectionStatus::Disconnected;
             runtime.qr_image = None;
+            runtime.input_kind = None;
         }
     }
     Ok(StateResponse {
+        build: build_info(),
+        update_pending: state.executable_modified.is_some()
+            && state.executable_modified != executable_modified(),
+        default_config_missing: matches!(state.default_config.try_exists(), Ok(false)),
+        input_kind: runtime.input_kind,
         connected: runtime.status == ConnectionStatus::Connected,
         running: runtime.child.is_some() || runtime.status == ConnectionStatus::Stopping,
         status: runtime.status,
@@ -514,10 +572,12 @@ fn start_client(state: &AppState, name: &str, config: PathBuf) -> Result<(), Str
     runtime.logs.clear();
     runtime.last_exit = None;
     runtime.qr_image = None;
+    runtime.input_kind = None;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut child = Command::new(executable)
         .arg(&config)
         .env("CORPLINK_GUI_STATE_SIGNAL", "1")
+        .env(GUI_QR_SIGNAL_ENV, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -572,6 +632,7 @@ async fn stop_client(state: AppState) -> Result<(), String> {
                 .map_err(|_| "运行状态锁定失败".to_string())?;
             runtime.stdin = None;
             runtime.qr_image = None;
+            runtime.input_kind = None;
             let Some(child) = runtime.child.take() else {
                 runtime.profile = None;
                 runtime.status = ConnectionStatus::Disconnected;
@@ -631,6 +692,16 @@ async fn stop_client(state: AppState) -> Result<(), String> {
 }
 
 impl Runtime {
+    fn send_input(&mut self, value: &str) -> Result<(), String> {
+        if self.input_kind.is_none() {
+            return Err("当前无需输入验证码".to_string());
+        }
+        let stdin = self.stdin.as_mut().ok_or("客户端已退出")?;
+        writeln!(stdin, "{value}").map_err(|error| format!("发送验证码失败: {error}"))?;
+        self.input_kind = None;
+        Ok(())
+    }
+
     fn handle_signal(&mut self, line: &str, current_child: bool) -> bool {
         if let Some(image) = line.strip_prefix(GUI_QR_PREFIX) {
             if current_child {
@@ -640,8 +711,15 @@ impl Runtime {
         }
         if let Some(signal) = line.strip_prefix(GUI_STATUS_PREFIX) {
             if current_child && self.status != ConnectionStatus::Stopping {
-                if let Some(status) = ConnectionStatus::from_signal(signal) {
-                    self.status = status;
+                match signal {
+                    "email_code" => self.input_kind = Some("email"),
+                    "two_factor" => self.input_kind = Some("two_factor"),
+                    _ => {
+                        if let Some(status) = ConnectionStatus::from_signal(signal) {
+                            self.input_kind = None;
+                            self.status = status;
+                        }
+                    }
                 }
             }
             return true;
@@ -709,14 +787,20 @@ async fn write_response(
 }
 
 const APP_HTML: &str = include_str!("gui.html");
+const APP_JS: &str = concat!(
+    include_str!("gui-logs.js"),
+    "\n",
+    include_str!("gui-config.js"),
+    "\n",
+    include_str!("gui.js")
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn qr_signals_update_the_image_without_changing_connection_status() {
-        let mut runtime = Runtime {
+    fn connecting_runtime() -> Runtime {
+        Runtime {
             child: None,
             stdin: None,
             profile: Some("default".to_owned()),
@@ -724,7 +808,43 @@ mod tests {
             logs: VecDeque::new(),
             last_exit: None,
             qr_image: None,
-        };
+            input_kind: None,
+        }
+    }
+
+    #[test]
+    fn input_is_requested_only_by_the_active_client() {
+        let mut runtime = connecting_runtime();
+        assert_eq!(runtime.send_input("test").unwrap_err(), "当前无需输入验证码");
+        assert!(runtime.handle_signal("[CORPLINK_GUI_STATUS] email_code", false));
+        assert!(runtime.input_kind.is_none());
+        assert!(runtime.handle_signal("[CORPLINK_GUI_STATUS] email_code", true));
+        assert_eq!(runtime.input_kind, Some("email"));
+        assert!(runtime.handle_signal("[CORPLINK_GUI_STATUS] two_factor", true));
+        assert_eq!(runtime.input_kind, Some("two_factor"));
+        assert!(runtime.status == ConnectionStatus::Connecting);
+        assert!(runtime.handle_signal("[CORPLINK_GUI_STATUS] connected", true));
+        assert!(runtime.input_kind.is_none());
+        runtime.status = ConnectionStatus::Stopping;
+        runtime.handle_signal("[CORPLINK_GUI_STATUS] email_code", true);
+        assert!(runtime.input_kind.is_none());
+    }
+
+    #[test]
+    fn managed_page_has_unique_element_ids() {
+        let ids = regex::Regex::new(r#"\bid="([^"]+)""#).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for id in ids.captures_iter(APP_HTML) {
+            assert!(seen.insert(id[1].to_owned()), "duplicate id: {}", &id[1]);
+        }
+        for id in ["version", "builtAt", "qrDialog", "authPanel", "profile", "logs"] {
+            assert!(seen.contains(id));
+        }
+    }
+
+    #[test]
+    fn qr_signals_update_the_image_without_changing_connection_status() {
+        let mut runtime = connecting_runtime();
 
         assert!(runtime.handle_signal("[CORPLINK_GUI_QR] cG5n", true));
         assert_eq!(runtime.qr_image.as_deref(), Some("cG5n"));
